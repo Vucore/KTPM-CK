@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from threading import Lock
+from typing import Protocol
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
@@ -91,32 +92,146 @@ def calculate_discount(
     return discount, points_used
 
 
-class HeldState:
-    def payment_action(self, booking: dict, payment_id: UUID, now: datetime):
-        return "confirm" if now < booking["expires_at"] else "expire_and_refund"
+# ---------------------------------------------------------------------------
+# State: vòng đời đơn đặt vé khi nhận sự kiện payment.succeeded
+# ---------------------------------------------------------------------------
 
 
-class ConfirmedState:
-    def payment_action(self, booking: dict, payment_id: UUID, now: datetime):
-        return "ignore" if booking["payment_id"] == payment_id else "refund"
+class PaymentSettlement(Protocol):
+    """Context mà các BookingState điều khiển. BookingService cài đặt các thao tác DB."""
+
+    def confirm(self) -> None:
+        """Bán ghế, phát hành vé cho từng ghế và cộng điểm thành viên."""
+
+    def expire(self) -> None:
+        """Nhả ghế đang giữ, chuyển đơn sang EXPIRED và hoàn điểm đã dùng."""
+
+    def refund(self) -> None:
+        """Yêu cầu Payment hoàn lại khoản thanh toán vừa nhận."""
 
 
-class ExpiredState:
-    def payment_action(self, booking: dict, payment_id: UUID, now: datetime):
-        return "refund"
+class BookingState:
+    name: str
+
+    def on_payment(
+        self, booking: dict, payment_id: UUID, now: datetime, settlement: PaymentSettlement
+    ) -> str:
+        """Xử lý một khoản thanh toán thành công và trả về trạng thái kế tiếp của đơn."""
+        raise NotImplementedError
 
 
-class CancelledState:
-    def payment_action(self, booking: dict, payment_id: UUID, now: datetime):
-        return "refund"
+class HeldState(BookingState):
+    name = "HELD"
+
+    def on_payment(self, booking, payment_id, now, settlement):
+        if now < booking["expires_at"]:
+            # Thanh toán đúng hạn: giữ ghế thành bán ghế.
+            settlement.confirm()
+            return ConfirmedState.name
+        # Thanh toán đến muộn: ghế phải được nhả và tiền phải được trả lại.
+        settlement.expire()
+        settlement.refund()
+        return ExpiredState.name
 
 
-STATES = {
-    "HELD": HeldState(),
-    "CONFIRMED": ConfirmedState(),
-    "EXPIRED": ExpiredState(),
-    "CANCELLED": CancelledState(),
+class ConfirmedState(BookingState):
+    name = "CONFIRMED"
+
+    def on_payment(self, booking, payment_id, now, settlement):
+        if booking["payment_id"] != payment_id:
+            # Một khoản thanh toán thứ hai cho đơn đã bán: chỉ hoàn khoản đó, đơn giữ nguyên.
+            settlement.refund()
+        # Cùng payment được gửi lại (RabbitMQ giao trùng): bỏ qua.
+        return self.name
+
+
+class ExpiredState(BookingState):
+    name = "EXPIRED"
+
+    def on_payment(self, booking, payment_id, now, settlement):
+        settlement.refund()
+        return self.name
+
+
+class CancelledState(BookingState):
+    name = "CANCELLED"
+
+    def on_payment(self, booking, payment_id, now, settlement):
+        settlement.refund()
+        return self.name
+
+
+STATES: dict[str, BookingState] = {
+    state.name: state for state in (HeldState(), ConfirmedState(), ExpiredState(), CancelledState())
 }
+
+
+# ---------------------------------------------------------------------------
+# State: vòng đời vé khi soát vé tại rạp (ISSUED -> CHECKED_IN)
+# ---------------------------------------------------------------------------
+
+
+class CheckInRejected(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class CheckInWindow:
+    """Khung giờ soát vé tính theo giờ chiếu của suất."""
+
+    opens_before: timedelta = timedelta(minutes=30)
+    closes_after: timedelta = timedelta(minutes=30)
+
+    def opens_at(self, starts_at: datetime) -> datetime:
+        return starts_at - self.opens_before
+
+    def closes_at(self, starts_at: datetime) -> datetime:
+        return starts_at + self.closes_after
+
+
+def _local(moment: datetime) -> str:
+    return moment.astimezone(LOCAL_TIME).strftime("%H:%M %d/%m/%Y")
+
+
+class TicketState:
+    name: str
+
+    def check_in(self, ticket: dict, now: datetime, window: CheckInWindow) -> str:
+        """Kiểm tra vé có được vào rạp không và trả về trạng thái kế tiếp của vé."""
+        raise NotImplementedError
+
+
+class IssuedTicketState(TicketState):
+    name = "ISSUED"
+
+    def check_in(self, ticket, now, window):
+        starts_at = ticket["starts_at"]
+        if now < window.opens_at(starts_at):
+            raise CheckInRejected(
+                f"Chưa đến giờ soát vé. Suất chiếu lúc {_local(starts_at)}, "
+                f"mở soát vé từ {_local(window.opens_at(starts_at))}."
+            )
+        if now > window.closes_at(starts_at):
+            raise CheckInRejected(
+                f"Đã quá giờ vào rạp của suất {_local(starts_at)}. Vé không còn hiệu lực soát vé."
+            )
+        return CheckedInTicketState.name
+
+
+class CheckedInTicketState(TicketState):
+    name = "CHECKED_IN"
+
+    def check_in(self, ticket, now, window):
+        raise CheckInRejected("Vé này đã được soát vào rạp trước đó.")
+
+
+TICKET_STATES: dict[str, TicketState] = {
+    state.name: state for state in (IssuedTicketState(), CheckedInTicketState())
+}
+
+
+def ticket_state(ticket: dict) -> TicketState:
+    return TICKET_STATES[CheckedInTicketState.name if ticket["checked_in_at"] else IssuedTicketState.name]
 
 
 class TicketBuilder:

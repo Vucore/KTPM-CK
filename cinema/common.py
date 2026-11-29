@@ -21,6 +21,8 @@ class Settings:
     payment_url: str = "http://127.0.0.1:8002"
     internal_key: str = ""
     hold_seconds: int = 300
+    checkin_opens_minutes: int = 30
+    checkin_closes_minutes: int = 30
 
     @classmethod
     def load(cls, service: str) -> Settings:
@@ -34,6 +36,10 @@ class Settings:
         hold_seconds = int(os.getenv("HOLD_SECONDS", "300"))
         if not 1 <= hold_seconds <= 3600:
             raise ValueError("HOLD_SECONDS must be 1–3600")
+        checkin_opens = int(os.getenv("CHECKIN_OPENS_MINUTES", "30"))
+        checkin_closes = int(os.getenv("CHECKIN_CLOSES_MINUTES", "30"))
+        if not (0 <= checkin_opens <= 43200 and 0 <= checkin_closes <= 43200):
+            raise ValueError("CHECKIN_OPENS_MINUTES and CHECKIN_CLOSES_MINUTES must be 0–43200")
         return cls(
             database_url,
             os.getenv("RABBITMQ_URL", cls.rabbitmq_url),
@@ -41,6 +47,8 @@ class Settings:
             os.getenv("PAYMENT_URL", cls.payment_url),
             internal_key,
             hold_seconds,
+            checkin_opens,
+            checkin_closes,
         )
 
 

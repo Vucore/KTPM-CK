@@ -4,9 +4,12 @@ from uuid import uuid4
 import pytest
 
 from cinema.booking.domain import (
+    STATES,
     BookingConfirmed,
     BookingObservers,
     CancelledState,
+    CheckInRejected,
+    CheckInWindow,
     ConfirmedState,
     ExpiredState,
     HeldState,
@@ -17,6 +20,7 @@ from cinema.booking.domain import (
     WeekendPricing,
     calculate_discount,
     member_tier,
+    ticket_state,
 )
 from cinema.contracts import AdminBlogPostInput, AdminMovieInput, AdminPromotionInput
 from cinema.payment.gateway import DemoPaymentAdapter, DemoProcessor
@@ -34,17 +38,84 @@ def test_pricing_uses_local_day_and_seat_type():
     assert pricing.total(friday_at_six_pm_utc, 90000, couple_seats) == 225000
 
 
-def test_state_decides_late_payment_at_exact_deadline():
+class RecordingSettlement:
+    def __init__(self):
+        self.calls = []
+
+    def confirm(self):
+        self.calls.append("confirm")
+
+    def expire(self):
+        self.calls.append("expire")
+
+    def refund(self):
+        self.calls.append("refund")
+
+
+def run_payment(state, booking, payment_id, now):
+    settlement = RecordingSettlement()
+    next_state = state.on_payment(booking, payment_id, now, settlement)
+    return next_state, settlement.calls
+
+
+def test_state_payment_on_time_confirms_booking():
     expiry = datetime.now(UTC)
-    payment = uuid4()
-    assert HeldState().payment_action({"expires_at": expiry}, payment, expiry) == "expire_and_refund"
-    assert (
-        HeldState().payment_action({"expires_at": expiry}, payment, expiry - timedelta(seconds=1))
-        == "confirm"
+    booking = {"expires_at": expiry}
+    assert run_payment(HeldState(), booking, uuid4(), expiry - timedelta(seconds=1)) == (
+        "CONFIRMED",
+        ["confirm"],
     )
-    assert ExpiredState().payment_action({}, payment, expiry) == "refund"
-    assert CancelledState().payment_action({}, payment, expiry) == "refund"
-    assert ConfirmedState().payment_action({"payment_id": payment}, payment, expiry) == "ignore"
+
+
+def test_state_late_payment_at_exact_deadline_expires_and_refunds():
+    expiry = datetime.now(UTC)
+    booking = {"expires_at": expiry}
+    assert run_payment(HeldState(), booking, uuid4(), expiry) == ("EXPIRED", ["expire", "refund"])
+
+
+def test_state_duplicate_delivery_of_same_payment_is_ignored():
+    payment = uuid4()
+    booking = {"payment_id": payment}
+    assert run_payment(ConfirmedState(), booking, payment, datetime.now(UTC)) == ("CONFIRMED", [])
+
+
+def test_state_second_payment_for_confirmed_booking_is_refunded_without_touching_booking():
+    booking = {"payment_id": uuid4()}
+    # Chỉ hoàn khoản thứ hai: không expire, không hoàn điểm, đơn vẫn CONFIRMED.
+    assert run_payment(ConfirmedState(), booking, uuid4(), datetime.now(UTC)) == ("CONFIRMED", ["refund"])
+
+
+@pytest.mark.parametrize("state", [ExpiredState(), CancelledState()])
+def test_state_payment_for_closed_booking_is_refunded(state):
+    assert run_payment(state, {}, uuid4(), datetime.now(UTC)) == (state.name, ["refund"])
+
+
+def test_states_registry_covers_every_booking_status():
+    assert set(STATES) == {"HELD", "CONFIRMED", "EXPIRED", "CANCELLED"}
+    assert all(name == state.name for name, state in STATES.items())
+
+
+def test_ticket_state_check_in_window():
+    starts_at = datetime(2026, 12, 1, 13, 0, tzinfo=UTC)  # 20:00 giờ Việt Nam
+    window = CheckInWindow(timedelta(minutes=30), timedelta(minutes=30))
+    ticket = {"starts_at": starts_at, "checked_in_at": None}
+    issued = ticket_state(ticket)
+    assert issued.name == "ISSUED"
+
+    with pytest.raises(CheckInRejected, match="Chưa đến giờ soát vé.*19:30 01/12/2026"):
+        issued.check_in(ticket, starts_at - timedelta(minutes=31), window)
+    assert issued.check_in(ticket, starts_at - timedelta(minutes=30), window) == "CHECKED_IN"
+    assert issued.check_in(ticket, starts_at + timedelta(minutes=30), window) == "CHECKED_IN"
+    with pytest.raises(CheckInRejected, match="Đã quá giờ vào rạp"):
+        issued.check_in(ticket, starts_at + timedelta(minutes=31), window)
+
+
+def test_checked_in_ticket_cannot_be_checked_in_again():
+    ticket = {"starts_at": datetime.now(UTC), "checked_in_at": datetime.now(UTC)}
+    state = ticket_state(ticket)
+    assert state.name == "CHECKED_IN"
+    with pytest.raises(CheckInRejected, match="đã được soát"):
+        state.check_in(ticket, datetime.now(UTC), CheckInWindow())
 
 
 def test_builder_and_independent_observers():

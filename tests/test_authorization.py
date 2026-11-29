@@ -550,6 +550,7 @@ def authz_harness(monkeypatch):
         database_url="postgresql://unused",
         internal_key="test-key-that-is-long-enough",
         hold_seconds=300,
+        checkin_opens_minutes=3 * 24 * 60,
     )
     app = booking_api.create_app(settings, httpx.MockTransport(downstream))
     password = "Mat khau an toan du 15 ky tu"

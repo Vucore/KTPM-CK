@@ -3,6 +3,7 @@ import io
 import json
 import re
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from pathlib import Path
 from secrets import token_hex
 from typing import Annotated
@@ -33,6 +34,7 @@ from cinema.booking.auth import (
 from cinema.booking.auth_repository import AccountRepository
 from cinema.booking.domain import (
     BookingObservers,
+    CheckInWindow,
     Pricing,
     SeatMapObserver,
     WeekdayPricing,
@@ -110,7 +112,17 @@ def create_app(settings: Settings | None = None, downstream: httpx.BaseTransport
     )
     outbox = Outbox(db, "cinema_booking")
     service = BookingService(
-        db, bookings, seats, tickets, outbox, BookingObservers([log_confirmation]), accounts_repo
+        db,
+        bookings,
+        seats,
+        tickets,
+        outbox,
+        BookingObservers([log_confirmation]),
+        accounts_repo,
+        CheckInWindow(
+            timedelta(minutes=settings.checkin_opens_minutes),
+            timedelta(minutes=settings.checkin_closes_minutes),
+        ),
     )
     worker = RabbitWorker(settings.rabbitmq_url, "payment.succeeded", outbox, service.payment_succeeded)
 

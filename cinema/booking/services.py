@@ -13,9 +13,12 @@ from cinema.booking.domain import (
     STATES,
     BookingConfirmed,
     BookingObservers,
+    CheckInRejected,
+    CheckInWindow,
     Pricing,
     TicketBuilder,
     calculate_discount,
+    ticket_state,
 )
 from cinema.booking.repositories import BookingRepository, ScreeningSeatRepository, TicketRepository
 from cinema.common import Database, ServiceClient
@@ -433,6 +436,7 @@ class BookingService:
         outbox: Outbox,
         observers: BookingObservers,
         accounts: AccountRepository | None = None,
+        checkin_window: CheckInWindow | None = None,
     ):
         self.db = db
         self.bookings = bookings
@@ -441,6 +445,7 @@ class BookingService:
         self.outbox = outbox
         self.observers = observers
         self.accounts = accounts or AccountRepository()
+        self.checkin_window = checkin_window or CheckInWindow()
 
     def seat_map(self, screening):
         with self.db.transaction() as connection:
@@ -579,8 +584,10 @@ class BookingService:
             ticket = self.tickets.lock_ticket(connection, code)
             if not ticket:
                 raise HTTPException(404, "Không tìm thấy mã vé này.")
-            if ticket["checked_in_at"] is not None:
-                raise HTTPException(409, "Vé này đã được soát vào rạp trước đó.")
+            try:
+                ticket_state(ticket).check_in(ticket, database_time(connection), self.checkin_window)
+            except CheckInRejected as error:
+                raise HTTPException(409, str(error)) from error
             stamped = self.tickets.mark_checked_in(connection, code, staff_account_id)
             ticket["checked_in_at"] = stamped["checked_in_at"]
             return ticket
@@ -649,37 +656,54 @@ class BookingService:
             )
 
     def payment_succeeded(self, event: PaymentEvent):
-        confirmation = None
         with self.db.transaction() as connection:
             booking = self.bookings.lock(connection, event.booking_id)
             if not booking or booking["amount"] != event.amount:
                 raise RejectedEvent("Payment does not match booking")
             if booking["status"] == "HELD":
                 self.seats.lock(connection, booking["screening_id"], booking["seats"])
-            action = STATES[booking["status"]].payment_action(
-                booking, event.payment_id, database_time(connection)
+            settlement = BookingSettlement(self, connection, booking, event)
+            STATES[booking["status"]].on_payment(
+                booking, event.payment_id, database_time(connection), settlement
             )
+        # Observer chỉ được gọi sau khi transaction đã commit.
+        if settlement.confirmation:
+            self.observers.notify(settlement.confirmation)
 
-            if action == "expire_and_refund":
-                self._expire(connection, booking)
-            if action in {"expire_and_refund", "refund"}:
-                self._restore_points(connection, booking)
-                self.outbox.add(connection, "payment.refund_requested", event)
-            if action == "confirm":
-                if self.seats.sell(connection, booking) != len(booking["seats"]):
-                    raise RuntimeError("Booking no longer owns all held seats")
-                self.bookings.confirm(connection, booking["id"], event.payment_id)
-                for seat in booking["seats"]:
-                    ticket = TicketBuilder(booking["id"], booking["screening_id"], seat)
-                    self.tickets.insert(connection, ticket.for_customer(booking["customer_name"]).build())
-                if booking.get("account_id"):
-                    self.accounts.add_spent_and_earn(
-                        connection,
-                        booking["account_id"],
-                        booking["id"],
-                        booking["amount"],
-                        f"Tích điểm vé {booking['movie_title']}",
-                    )
-                confirmation = BookingConfirmed(booking["id"], booking["screening_id"], len(booking["seats"]))
-        if confirmation:
-            self.observers.notify(confirmation)
+
+class BookingSettlement:
+    """Context của State pattern: gói các thao tác DB cho một lần nhận payment.succeeded.
+
+    BookingState quyết định gọi thao tác nào; lớp này chỉ thực hiện, nên không còn chuỗi if theo trạng thái.
+    """
+
+    def __init__(self, service: BookingService, connection, booking: dict, event: PaymentEvent):
+        self.service = service
+        self.connection = connection
+        self.booking = booking
+        self.event = event
+        self.confirmation: BookingConfirmed | None = None
+
+    def confirm(self):
+        service, connection, booking = self.service, self.connection, self.booking
+        if service.seats.sell(connection, booking) != len(booking["seats"]):
+            raise RuntimeError("Booking no longer owns all held seats")
+        service.bookings.confirm(connection, booking["id"], self.event.payment_id)
+        for seat in booking["seats"]:
+            ticket = TicketBuilder(booking["id"], booking["screening_id"], seat)
+            service.tickets.insert(connection, ticket.for_customer(booking["customer_name"]).build())
+        if booking.get("account_id"):
+            service.accounts.add_spent_and_earn(
+                connection,
+                booking["account_id"],
+                booking["id"],
+                booking["amount"],
+                f"Tích điểm vé {booking['movie_title']}",
+            )
+        self.confirmation = BookingConfirmed(booking["id"], booking["screening_id"], len(booking["seats"]))
+
+    def expire(self):
+        self.service._expire(self.connection, self.booking)
+
+    def refund(self):
+        self.service.outbox.add(self.connection, "payment.refund_requested", self.event)
