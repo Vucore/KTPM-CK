@@ -149,6 +149,10 @@ class CatalogRepository:
             ).fetchall()
             return {"concessions": concessions, "promotions": promotions}
 
+    def cinema_ids(self) -> list[str]:
+        with self.db.transaction() as connection:
+            return [row["id"] for row in connection.execute("SELECT id FROM cinema_catalog.cinemas")]
+
     def admin_snapshot(self):
         with self.db.transaction() as connection:
             movies = connection.execute(
@@ -607,6 +611,7 @@ def create_app(settings: Settings | None = None):
     app.get("/catalog/checkout-options")(repository.checkout_options)
 
     app.get("/admin/catalog", dependencies=protected)(repository.admin_snapshot)
+    app.get("/admin/cinema-ids", dependencies=protected)(repository.cinema_ids)
     app.post("/admin/movies", status_code=201, dependencies=protected)(repository.save_movie)
 
     @app.put("/admin/movies/{movie_id}", dependencies=protected)

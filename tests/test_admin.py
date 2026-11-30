@@ -40,6 +40,13 @@ def test_admin_rbac_crud_overlap_and_ticket_checkin(system):  # noqa: F811
         assert staff_client.get("/api/admin/bookings").status_code == 200
         assert staff_client.get("/api/admin/overview").status_code == 403
 
+        with closing(TestClient(system.web.app)) as supervisor:
+            assert supervisor.post(
+                "/api/auth/login", json={"username": "admin", "password": "dut-cinema-admin-2026"}
+            ).status_code == 200
+            assignment = f"/api/admin/accounts/{login.json()['account']['id']}/cinemas"
+            assert supervisor.put(assignment, json={"cinema_ids": ["dut-nguyen-du"]}).status_code == 204
+
         first_checkin = staff_client.post(f"/api/admin/tickets/{ticket_code}/check-in")
         assert first_checkin.status_code == 200
         assert first_checkin.json()["checked_in_at"] is not None

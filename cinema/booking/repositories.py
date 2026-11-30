@@ -96,11 +96,11 @@ class BookingRepository:
             INSERT INTO cinema_booking.bookings
                 (id, request_key, request_hash, screening_id, movie_title, starts_at, auditorium,
                  seats, customer_name, amount, status, expires_at, account_id,
-                 cinema_name, screening_format, concessions, concessions_amount,
+                 cinema_id, cinema_name, screening_format, concessions, concessions_amount,
                  discount_amount, promo_code, points_redeemed, checkout_phase, hold_owner)
             VALUES (%(id)s, %(request_key)s, %(request_hash)s, %(screening_id)s, %(movie_title)s, %(starts_at)s,
                     %(auditorium)s, %(seats)s, %(customer_name)s, %(amount)s, 'HELD', %(expires_at)s, %(account_id)s,
-                    %(cinema_name)s, %(screening_format)s, %(concessions)s, %(concessions_amount)s,
+                    %(cinema_id)s, %(cinema_name)s, %(screening_format)s, %(concessions)s, %(concessions_amount)s,
                     %(discount_amount)s, %(promo_code)s, %(points_redeemed)s, %(checkout_phase)s, %(hold_owner)s)
         """,
             row,
@@ -326,7 +326,7 @@ class TicketRepository:
         return connection.execute(
             """
             SELECT t.code, t.seat, t.customer_name, t.checked_in_at,
-                   b.id AS booking_id, b.movie_title, b.auditorium, b.cinema_name,
+                   b.id AS booking_id, b.movie_title, b.auditorium, b.cinema_name, b.cinema_id,
                    b.screening_format, b.starts_at
             FROM cinema_booking.tickets t JOIN cinema_booking.bookings b ON b.id = t.booking_id
             WHERE t.code = %s

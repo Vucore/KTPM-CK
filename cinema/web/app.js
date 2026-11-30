@@ -3330,6 +3330,7 @@ async function loadAdminAccounts() {
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ role: select.value }),
                 });
+                await loadAdminAccounts();
             } catch (error) {
                 report("admin-status", error.message);
                 await loadAdminAccounts();
@@ -3339,11 +3340,48 @@ async function loadAdminAccounts() {
         });
         roleCell.append(select);
 
+        const scopeCell = element("td");
+        if (acc.role === "STAFF") {
+            const form = element("form", null, "staff-cinema-form");
+            for (const cinema of adminCatalog.cinemas) {
+                const label = element("label", null, "checkbox-row");
+                const input = element("input");
+                input.type = "checkbox";
+                input.name = "cinema";
+                input.value = cinema.id;
+                input.checked = acc.cinema_ids.includes(cinema.id);
+                label.append(input, document.createTextNode(" " + cinema.name));
+                form.append(label);
+            }
+            const save = element("button", "Lưu phân công", "btn-xs");
+            save.type = "submit";
+            form.append(save);
+            form.addEventListener("submit", async (event) => {
+                event.preventDefault();
+                save.disabled = true;
+                try {
+                    await api(`/api/admin/accounts/${encodeURIComponent(acc.id)}/cinemas`, {
+                        method: "PUT",
+                        headers: {"Content-Type": "application/json"},
+                        body: JSON.stringify({cinema_ids: new FormData(form).getAll("cinema")}),
+                    });
+                    report("admin-status", `Đã lưu phân công cho ${acc.username}.`);
+                } catch (error) {
+                    report("admin-status", error.message);
+                } finally {
+                    save.disabled = false;
+                }
+            });
+            scopeCell.append(form);
+        } else {
+            scopeCell.textContent = acc.role === "ADMIN" ? "Tất cả rạp" : "—";
+        }
         tr.append(
             userCell,
             element("td", `${acc.tier?.name || "Member"} · ${acc.points || 0}★`),
             element("td", formatPrice.format(acc.total_spent || 0)),
             roleCell,
+            scopeCell,
         );
         return tr;
     }));
@@ -3394,8 +3432,8 @@ async function loadAdminView() {
             api("/api/admin/overview"),
             loadAdminBookings(),
             refreshAdminCatalog(),
-            loadAdminAccounts(),
         ]);
+        await loadAdminAccounts();
         renderAdminOverview(overview);
     } catch (error) {
         report("admin-status", error.message);

@@ -1275,6 +1275,7 @@ textarea {
 }
 .btn-xs:hover { border-color: var(--blue); color: var(--blue); }
 .btn-xs.danger:hover { border-color: #c52a2a; color: #c52a2a; background: #fff5f5; }
+.staff-cinema-form { display: grid; justify-items: start; gap: 6px; }
 .role-select { min-height: 32px; padding: 3px 22px 3px 8px; font-size: .78rem; width: auto; }
 
 /* MODAL */

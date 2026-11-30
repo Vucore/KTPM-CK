@@ -552,7 +552,7 @@ def main():
             if schema == "cinema_booking":
                 connection.execute(sql.SQL(
                     "GRANT DELETE ON cinema_booking.saved_bookings, cinema_booking.account_sessions, "
-                    "cinema_booking.auth_attempts TO {role}"
+                    "cinema_booking.auth_attempts, cinema_booking.staff_cinemas TO {role}"
                 ).format(**identifiers))
     print("Đã áp dụng schema" + (" và nạp dữ liệu mẫu." if args.seed else "."))
 

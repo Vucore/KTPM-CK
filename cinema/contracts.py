@@ -147,5 +147,9 @@ class AdminBlogPostInput(BaseModel):
         return value
 
 
+class StaffCinemaAssignment(BaseModel):
+    cinema_ids: list[SlugId]
+
+
 class AdminRoleUpdate(BaseModel):
     role: Literal["USER", "STAFF", "ADMIN"]

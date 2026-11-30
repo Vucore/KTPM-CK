@@ -19,11 +19,11 @@ flowchart LR
 
 | Thành phần | Trách nhiệm |
 |---|---|
-| Booking | Phục vụ giao diện web, xác thực tài khoản, giữ ghế, quản lý lịch sử và phát hành vé. |
+| Booking | Phục vụ giao diện web, xác thực tài khoản, giữ ghế, phát hành vé, lưu phân công rạp và kiểm tra quyền check-in. |
 | Catalog | Cung cấp phim, phòng, suất tương lai và sơ đồ ghế gốc qua REST. |
 | Payment | Tạo phiên thanh toán nội bộ, xử lý kết quả giả lập và hoàn tiền. |
 | RabbitMQ | Chuyển sự kiện thanh toán và hoàn tiền giữa Booking và Payment qua AMQP. Hai dịch vụ kết nối broker bằng Pika. |
-| Supabase PostgreSQL | Một database chứa ba schema nghiệp vụ. Booking quản lý bảng tài khoản và phiên trong `cinema_booking`. |
+| Supabase PostgreSQL | Một database chứa ba schema nghiệp vụ. Booking quản lý tài khoản, phiên, phân công rạp, đơn và vé trong `cinema_booking`. |
 
 Trình duyệt gọi Booking. Booking đọc lịch chiếu từ Catalog và gọi Payment bằng `X-Internal-Key`. Kết quả thanh toán thành công được xử lý bất đồng bộ qua RabbitMQ.
 
@@ -58,3 +58,9 @@ sequenceDiagram
 - Booking và Payment lưu sự kiện vào outbox cùng giao dịch ghi trạng thái. RabbitMQ xác nhận việc nhận bản tin từ bên gửi. Bên nhận chỉ xác nhận đã xử lý sau khi giao dịch commit. Điều kiện trạng thái và khóa idempotency bảo vệ khi yêu cầu được gửi lại.
 - Giao diện nhận tín hiệu SSE khi tiến trình Booking xử lý bán vé và tải lại sơ đồ mỗi 5 giây. PostgreSQL là nguồn trạng thái ghế dùng chung.
 - Repository đóng gói truy vấn SQL theo schema. API dựng các repository và truyền vào use case, service qua constructor. [Design pattern](patterns.md), [hợp đồng API](../specs/contracts.md).
+
+## Phân công rạp và check-in
+
+1. **Khi quản trị viên phân công.** Booking kiểm tra vai trò `ADMIN`, lấy danh sách mã rạp từ Catalog qua REST nội bộ rồi lưu các cặp `(account_id, cinema_id)` trong `cinema_booking.staff_cinemas`. Khóa chính ghép giữ mỗi cặp duy nhất. Booking khóa dòng tài khoản trong giao dịch để tuần tự hóa việc đổi vai trò, thay phân công và check-in của cùng nhân viên. [Booking API](../cinema/booking/api.py#L443) · [AuthService](../cinema/booking/auth.py#L177) · [Migration 008](../migrations/008_staff_cinemas.sql)
+2. **Khi đặt vé.** Booking lưu `cinema_id` của suất do Catalog trả về. Khi soát, Booking đối chiếu mã rạp của đơn với bảng phân công trong schema của mình. Migration điền mã cho đơn cũ nếu tìm thấy suất và tên rạp lưu trên đơn khớp với Catalog. Các vé còn thiếu mã rạp cần được `ADMIN` xử lý. [Dữ liệu đơn](../cinema/booking/services.py#L269) · [Migration 008](../migrations/008_staff_cinemas.sql)
+3. **Khi soát vé.** API yêu cầu vai trò `STAFF` hoặc `ADMIN`. Booking khóa tài khoản và kiểm tra lại vai trò, sau đó khóa vé và kiểm tra phạm vi rạp. Khi đủ quyền và vé còn sử dụng được, Booking ghi người soát và thời điểm check-in. Nhân viên sai rạp nhận `403`. Người có quyền soát nhận `409` nếu vé đã dùng. [Chuỗi xử lý trong BookingService](../cinema/booking/services.py#L603)

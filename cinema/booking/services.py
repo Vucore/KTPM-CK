@@ -49,6 +49,9 @@ class CatalogClient:
     def admin_snapshot(self):
         return self.service.request("GET", f"{self.base_url}/admin/catalog", headers=self.headers)
 
+    def cinema_ids(self) -> list[str]:
+        return self.service.request("GET", f"{self.base_url}/admin/cinema-ids", headers=self.headers)
+
     def save_movie(self, payload, movie_id: str | None = None):
         method = "PUT" if movie_id else "POST"
         suffix = f"/{quote(movie_id, safe='')}" if movie_id else ""
@@ -263,6 +266,7 @@ class HoldSeatsUseCase:
                 "movie_title": screening["title"],
                 "starts_at": screening["starts_at"],
                 "auditorium": screening["auditorium"],
+                "cinema_id": screening["cinema_id"],
                 "cinema_name": screening.get("cinema_name", "DUT Nguyễn Du"),
                 "screening_format": screening.get("format", "2D Phụ đề"),
                 "seats": labels,
@@ -598,14 +602,30 @@ class BookingService:
 
     def check_in_ticket(self, code: UUID, staff_account_id: UUID):
         with self.db.transaction() as connection:
+            # Serialize scope changes and check-in for this account.
+            actor = self.accounts.lock_account(connection, staff_account_id)
+            if not actor or actor["role"] not in {"ADMIN", "STAFF"}:
+                raise HTTPException(403, "Tài khoản không có quyền soát vé.")
             ticket = self.tickets.lock_ticket(connection, code)
             if not ticket:
                 raise HTTPException(404, "Không tìm thấy mã vé này.")
-            if ticket["checked_in_at"] is not None:
-                raise HTTPException(409, "Vé này đã được soát vào rạp trước đó.")
-            stamped = self.tickets.mark_checked_in(connection, code, staff_account_id)
-            ticket["checked_in_at"] = stamped["checked_in_at"]
-            return ticket
+            return self.check_cinema_scope(connection, actor, ticket, self.stamp_unused_ticket)
+
+    def check_cinema_scope(self, connection, actor, ticket, next_handler):
+        if actor["role"] == "STAFF":
+            cinema_id = ticket["cinema_id"]
+            if cinema_id is None:
+                raise HTTPException(403, "Vé cũ chưa xác định được mã rạp. Vui lòng liên hệ quản trị viên.")
+            if not self.accounts.assigned_to_cinema(connection, actor["id"], cinema_id):
+                raise HTTPException(403, "Bạn chưa được phân công soát vé tại rạp này.")
+        return next_handler(connection, actor, ticket)
+
+    def stamp_unused_ticket(self, connection, actor, ticket):
+        if ticket["checked_in_at"] is not None:
+            raise HTTPException(409, "Vé này đã được soát vào rạp trước đó.")
+        stamped = self.tickets.mark_checked_in(connection, ticket["code"], actor["id"])
+        ticket["checked_in_at"] = stamped["checked_in_at"]
+        return ticket
 
     def admin_overview(self):
         with self.db.transaction() as connection:

@@ -7,11 +7,14 @@ Chọn Suất là đồ án đặt vé xem phim. Giao diện HTML, CSS và JavaS
 - Duyệt phim và banner, lọc lịch chiếu, mua vé theo phim, phòng, ngày và suất.
 - Chọn tối đa 8 ghế. Booking giữ cả nhóm ghế trong một giao dịch PostgreSQL và xử lý xung đột khi nhiều người đặt cùng lúc.
 - Thanh toán giả lập với kết quả thành công, từ chối hoặc hoàn tiền khi quá hạn. Khi đơn xác nhận, mỗi ghế có một vé QR.
-- Đặt vé với tư cách khách và tra cứu lại bằng mã đơn. Đăng nhập trước khi đặt để xem lịch sử trên nhiều thiết bị. Quét QR lấy mã vé để tra cứu đúng một ghế. Phạm vi demo dừng ở tra cứu vé. [Luồng sử dụng](docs/giao-dien.md), [đặc tả tài khoản](specs/accounts.md).
+- Đặt vé với tư cách khách và xem lại đơn trên trình duyệt đã đặt. Đăng nhập trước khi đặt để xem lịch sử trên nhiều thiết bị. Mỗi mã QR dùng để tra cứu vé của một ghế. [Luồng sử dụng](docs/giao-dien.md) · [Đặc tả tài khoản](specs/accounts.md)
+- Quản trị viên phân công một hoặc nhiều rạp cho mỗi nhân viên. Nhân viên ghi nhận khách vào rạp khi vé thuộc rạp được giao. Quản trị viên có quyền check-in ở mọi rạp. [Hướng dẫn phân công và soát vé](docs/giao-dien.md#phân-công-rạp-và-soát-vé)
 
 ## Chạy server với cấu hình đã có
 
 Chạy từ thư mục gốc của dự án. Các bước dưới đây dùng file `.env`, môi trường `.venv` và schema Supabase đã thiết lập. Nếu vừa kéo về phiên bản có thư viện hoặc migration mới, chạy `UV_CACHE_DIR=.uv-cache uv sync --locked` và `UV_CACHE_DIR=.uv-cache uv run --locked python -m cinema.setup` trước khi chạy ứng dụng.
+
+Với database đang dùng, lệnh `cinema.setup` áp dụng migration 008 để tạo bảng phân công và bổ sung mã rạp vào đơn. Sau khi khởi động phiên bản mới, đăng nhập quản trị và phân công rạp trước khi dùng tài khoản nhân viên để check-in. [Migration 008](migrations/008_staff_cinemas.sql)
 
 1. Khởi động RabbitMQ bằng một trong các cách sau.
 
@@ -87,7 +90,7 @@ Mỗi `/health` chạy một truy vấn PostgreSQL và trả `{"status":"ok"}` k
 
 ### Tách quyền trên Supabase
 
-Mặc định ba service dùng chung DSN cho demo. Để cấp quyền riêng, tạo ba role có quyền đăng nhập và mật khẩu khác nhau trong Supabase. Chạy `uv run --locked python -m cinema.setup --runtime-roles cinema_catalog_app cinema_booking_app cinema_payment_app` với tên role thực tế. Điền DSN tương ứng vào `CATALOG_DATABASE_URL`, `BOOKING_DATABASE_URL`, `PAYMENT_DATABASE_URL`. Với Session pooler, username có dạng `role.project-ref`. Role Catalog chỉ đọc. Booking và Payment được đọc, thêm và cập nhật bảng trong schema được cấp. Booking có thêm quyền xóa các dòng phiên, bộ đếm hết hạn và liên kết lịch sử. Giữ ba schema ngoài danh sách schema được xuất qua Supabase Data API.
+Mặc định ba service dùng chung DSN cho demo. Để cấp quyền riêng, tạo ba role có quyền đăng nhập và mật khẩu khác nhau trong Supabase. Chạy `uv run --locked python -m cinema.setup --runtime-roles cinema_catalog_app cinema_booking_app cinema_payment_app` với tên role thực tế. Điền DSN tương ứng vào `CATALOG_DATABASE_URL`, `BOOKING_DATABASE_URL`, `PAYMENT_DATABASE_URL`. Với Session pooler, username có dạng `role.project-ref`. Catalog có quyền đọc, thêm, sửa và xóa trong schema của mình để phục vụ quản trị danh mục. Booking và Payment được đọc, thêm và cập nhật bảng trong schema được cấp. Booking có thêm quyền xóa các dòng phiên, bộ đếm hết hạn, liên kết lịch sử và phân công rạp. Khi nâng cấp database đã dùng role riêng, chạy lại lệnh trên với tên role thực tế để cấp quyền cho bảng mới. Giữ ba schema ngoài danh sách schema được xuất qua Supabase Data API.
 
 ## Kiểm tra
 
@@ -103,7 +106,7 @@ node --check cinema/web/app.js
 
 - [Quy tắc đặt vé](specs/booking.md) và [hợp đồng API, sự kiện](specs/contracts.md)
 - [Tài khoản và lịch sử vé](specs/accounts.md)
-- [Kiến trúc](docs/architecture.md) và [sáu design pattern](docs/patterns.md)
+- [Kiến trúc](docs/architecture.md) và [các design pattern](docs/patterns.md)
 - [Giao diện và luồng đặt vé](docs/giao-dien.md)
 - [Kiểm thử phân quyền (Authorization Testing)](docs/kiem-thu-phan-quyen.md)
 - [Kịch bản demo](docs/demo.md) và [kế hoạch](KE_HOACH.md)

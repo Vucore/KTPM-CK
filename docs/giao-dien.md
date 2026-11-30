@@ -11,8 +11,8 @@
 
 - Mở **Vé của tôi** trên thanh điều hướng để xem các đơn đã lưu theo phim, suất, ghế và trạng thái. **Xem vé** mở toàn bộ QR trong đơn. **Chi tiết vé** mở vé của một ghế trên giao diện.
 - Chọn **Đăng nhập** hoặc **Tạo tài khoản** trước khi đặt để lưu lịch sử vào tài khoản. Để xem lại trên thiết bị khác, mở cùng website và đăng nhập bằng tài khoản đó.
-- Đặt dưới dạng khách lưu lịch sử theo trình duyệt. Bạn vẫn xem được lịch sử khi đóng và mở lại trình duyệt nếu cookie còn. Khi đổi máy hoặc mất cookie, dán **Mã đơn** đã sao chép vào **Vé của tôi → Tra cứu bằng mã**.
-- Nếu đơn thuộc tài khoản, hãy đăng nhập bằng tài khoản đã đặt trước khi tra cứu bằng mã đơn. Với đơn khách, bạn có thể mở lại bằng mã rồi bấm **Lưu vào Vé của tôi** để thêm vào lịch sử hiện tại. **Bỏ lưu** chỉ gỡ đơn khỏi danh sách.
+- Đơn khách mới gắn với trình duyệt đã đặt. Trên trình duyệt đó, bạn có thể mở lại đơn khi cookie còn, kể cả khi đóng rồi mở lại trình duyệt. Để xem lịch sử trên nhiều thiết bị, đăng nhập trước khi đặt.
+- Nếu đơn thuộc tài khoản, đăng nhập đúng tài khoản trước khi tra cứu. Đơn khách cũ không gắn trình duyệt vẫn có thể mở bằng mã đơn. **Lưu vào Vé của tôi** thêm đơn bạn được phép xem vào lịch sử. **Bỏ lưu** gỡ đơn khỏi danh sách.
 
 ## Quét mã QR
 
@@ -20,7 +20,15 @@
 2. Quét QR bằng ứng dụng đọc mã và sao chép UUID mà ứng dụng trả về.
 3. Dán UUID vào **Vé của tôi → Tra cứu bằng mã** để xem thông tin của ghế đó. **Chi tiết vé** mở cùng thông tin trực tiếp trên website.
 
-Một QR đại diện cho một vé. Tính năng hiện tại dùng để tra cứu vé điện tử. Quét mã giữ nguyên trạng thái vé và đơn. [Đặc tả vé](../specs/booking.md#vé-điện-tử-và-qr).
+Một QR đại diện cho một vé. Thao tác tra cứu giữ nguyên trạng thái vé và đơn. Quyền đọc thuộc chủ đơn, `STAFF` và `ADMIN`. [Đặc tả vé](../specs/booking.md#vé-điện-tử-và-qr)
+
+## Phân công rạp và soát vé
+
+1. Đăng nhập tài khoản `ADMIN`, mở **Quản trị → Góc Điện Ảnh & Thành viên → Quản lý Tài khoản & Phân quyền**. Nếu cần, đặt vai trò tài khoản thành `STAFF`.
+2. Trong cột **Rạp được soát vé**, chọn các rạp rồi bấm **Lưu phân công**. Bỏ chọn tất cả và lưu để thu hồi toàn bộ phạm vi.
+3. Đăng nhập tài khoản nhân viên và mở **Soát vé → Soát vé QR**. Dán UUID lấy từ QR. Bấm **Kiểm tra vé** để xem thông tin hoặc **Xác nhận Check-in vào rạp** để ghi nhận. Nhân viên có thể đọc thông tin vé từ rạp khác. Bước xác nhận chỉ thành công ở rạp đã được giao.
+
+Admin có thể check-in tại mọi rạp. Nếu vé đã check-in, giao diện hiển thị trạng thái đã vào rạp và báo lỗi khi xác nhận lại. [Kịch bản demo](demo.md#demo-phân-quyền-soát-vé-theo-rạp)
 
 ## Hiển thị và dữ liệu
 

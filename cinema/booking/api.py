@@ -60,6 +60,7 @@ from cinema.contracts import (
     CheckoutRequest,
     SeatHold,
     SimulatePayment,
+    StaffCinemaAssignment,
 )
 from cinema.messaging import Background, Outbox, RabbitWorker
 
@@ -437,5 +438,11 @@ def create_app(settings: Settings | None = None, downstream: httpx.BaseTransport
     @app.patch("/api/admin/accounts/{account_id}/role", dependencies=same_origin)
     def admin_update_role(account_id: UUID, payload: AdminRoleUpdate, admin: AdminAccount):
         return auth.update_role(admin["id"], account_id, payload.role)
+
+    @app.put("/api/admin/accounts/{account_id}/cinemas", status_code=204, dependencies=same_origin)
+    def assign_staff_cinemas(account_id: UUID, payload: StaffCinemaAssignment, admin: AdminAccount):
+        if payload.cinema_ids and set(payload.cinema_ids).difference(catalog.cinema_ids()):
+            raise HTTPException(422, "Danh sách phân công chứa rạp không tồn tại.")
+        auth.assign_staff_cinemas(account_id, payload.cinema_ids)
 
     return app

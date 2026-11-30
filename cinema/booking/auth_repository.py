@@ -56,13 +56,29 @@ class AccountRepository:
         return connection.execute(
             """
             SELECT id, username, full_name, email, phone, birth_date,
-                   points, total_spent, COALESCE(role, 'USER') AS role, created_at
-            FROM cinema_booking.accounts
+                   points, total_spent, COALESCE(role, 'USER') AS role, created_at,
+                   ARRAY(SELECT cinema_id FROM cinema_booking.staff_cinemas sc
+                           WHERE sc.account_id = a.id ORDER BY cinema_id) AS cinema_ids
+            FROM cinema_booking.accounts a
             ORDER BY CASE COALESCE(role, 'USER') WHEN 'ADMIN' THEN 0 WHEN 'STAFF' THEN 1 ELSE 2 END,
                      created_at DESC
             LIMIT 100
             """
         ).fetchall()
+
+    def replace_staff_cinemas(self, connection, account_id, cinema_ids):
+        connection.execute("DELETE FROM cinema_booking.staff_cinemas WHERE account_id = %s", (account_id,))
+        connection.execute(
+            """INSERT INTO cinema_booking.staff_cinemas (account_id, cinema_id)
+               SELECT %s, unnest(%s::text[])""",
+            (account_id, sorted(set(cinema_ids))),
+        )
+
+    def assigned_to_cinema(self, connection, account_id, cinema_id):
+        return connection.execute(
+            "SELECT 1 FROM cinema_booking.staff_cinemas WHERE account_id = %s AND cinema_id = %s",
+            (account_id, cinema_id),
+        ).fetchone() is not None
 
     def admin_ids_for_update(self, connection):
         return [

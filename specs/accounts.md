@@ -23,4 +23,10 @@ Khi chưa đăng nhập, Booking dùng cookie `chon_suat_browser` có hạn mộ
 
 Booking lưu liên kết lịch sử trong cùng transaction tạo đơn và giữ ghế. Supabase ràng buộc mỗi liên kết là duy nhất theo chủ lịch sử và mã đơn. Transaction giữ ghế vẫn khóa theo suất và nhãn ghế, áp dụng cho cả người dùng đăng nhập lẫn khách.
 
+## Phân công rạp và quyền check-in
+
+- `ADMIN` có thể thay toàn bộ danh sách rạp được giao cho tài khoản `STAFF`. Danh sách rỗng thu hồi mọi phân công. Khi tài khoản rời vai trò `STAFF`, Booking xóa phân công của tài khoản đó.
+- `STAFF` đã đăng nhập được tra cứu đơn và vé qua các API vận hành. Khi ghi nhận check-in, Booking yêu cầu mã rạp của vé nằm trong danh sách được giao. Nhân viên chưa được phân công, thuộc rạp khác hoặc gặp vé cũ thiếu mã rạp nhận `403`.
+- `ADMIN` có thể check-in tại mọi rạp, kể cả với vé cũ thiếu mã rạp. Sau khi qua kiểm tra quyền, vé đã check-in trả `409`.
+
 Đối chiếu đường dẫn trong [hợp đồng API](contracts.md) và cách thao tác trong [tài liệu giao diện](../docs/giao-dien.md).

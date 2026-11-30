@@ -127,6 +127,12 @@ class InMemoryAccountRepo:
     def list_accounts(self, connection):
         return [{k: v for k, v in acc.items() if k != "password_hash"} for acc in self.accounts.values()]
 
+    def replace_staff_cinemas(self, connection, account_id, cinema_ids):
+        self.accounts[account_id]["cinema_ids"] = list(cinema_ids)
+
+    def assigned_to_cinema(self, connection, account_id, cinema_id):
+        return cinema_id in self.accounts[account_id].get("cinema_ids", [])
+
     def admin_ids_for_update(self, connection):
         return [acc["id"] for acc in self.accounts.values() if acc["role"] == "ADMIN"]
 
@@ -441,6 +447,7 @@ class InMemoryTicketRepo:
             "booking_id": b["id"],
             "movie_title": b["movie_title"],
             "auditorium": b["auditorium"],
+            "cinema_id": b["cinema_id"],
             "cinema_name": b["cinema_name"],
             "screening_format": b["screening_format"],
             "starts_at": b["starts_at"],
@@ -475,6 +482,7 @@ def authz_harness(monkeypatch):
                         "title": "Sài Gòn Sau Mưa",
                         "starts_at": starts_at.isoformat(),
                         "auditorium": "Phòng 1",
+                        "cinema_id": "dut-nguyen-du",
                         "cinema_name": "DUT Nguyễn Du",
                         "format": "2D Phụ đề",
                         "base_price": 90000,
@@ -507,6 +515,8 @@ def authz_harness(monkeypatch):
                 return httpx.Response(200, json={"id": "saigon", "title": "Sài Gòn Sau Mưa"})
             if path == "/admin/catalog":
                 return httpx.Response(200, json={"movies": [], "screenings": []})
+            if path == "/admin/cinema-ids":
+                return httpx.Response(200, json=["dut-nguyen-du", "dut-danang"])
             if path.startswith("/admin/"):
                 status = 204 if request.method == "DELETE" else (201 if request.method == "POST" else 200)
                 return httpx.Response(status, json={} if status != 204 else None)
@@ -731,6 +741,7 @@ def test_idor_for_bookings_checkout_and_tickets(authz_harness):
         authz_harness.login("usera") as user_a,
         authz_harness.login("userb") as user_b,
         authz_harness.login("staff1") as staff,
+        authz_harness.login("admin1") as admin,
         authz_harness.new_guest() as guest_owner,
         authz_harness.new_guest() as guest_stranger,
     ):
@@ -773,7 +784,15 @@ def test_idor_for_bookings_checkout_and_tickets(authz_harness):
 
         # STAFF can inspect and check in User A's ticket
         assert staff.get(f"/api/tickets/{user_ticket_code}").status_code == 200
-        assert staff.post(f"/api/admin/tickets/{user_ticket_code}/check-in").status_code == 200
+        check_in = f"/api/admin/tickets/{user_ticket_code}/check-in"
+        assignment = f"/api/admin/accounts/{authz_harness.staff['id']}/cinemas"
+        assert staff.put(assignment, json={"cinema_ids": ["dut-nguyen-du"]}).status_code == 403
+        assert admin.put(assignment, json={"cinema_ids": ["unknown-cinema"]}).status_code == 422
+        assert admin.put(assignment, json={"cinema_ids": ["dut-danang"]}).status_code == 204
+        assert staff.post(check_in).status_code == 403
+        assert admin.put(assignment, json={"cinema_ids": ["dut-nguyen-du"]}).status_code == 204
+        assert staff.post(check_in).status_code == 200
+        assert admin.post(check_in).status_code == 409
 
         # Another USER or stranger Guest cannot read User A's ticket or QR
         assert user_b.get(f"/api/tickets/{user_ticket_code}").status_code == 404
@@ -815,6 +834,7 @@ def test_idor_for_bookings_checkout_and_tickets(authz_harness):
                 "customer_name": "Khach A",
             },
         )
+        assert admin.post(f"/api/admin/tickets/{guest_ticket_code}/check-in").status_code == 200
         assert guest_owner.get(f"/api/tickets/{guest_ticket_code}").status_code == 200
         assert guest_stranger.get(f"/api/tickets/{guest_ticket_code}").status_code == 404
         assert user_b.get(f"/api/tickets/{guest_ticket_code}").status_code == 404

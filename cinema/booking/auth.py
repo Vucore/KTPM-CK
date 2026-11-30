@@ -168,9 +168,20 @@ class AuthService:
                 and len(self.accounts.admin_ids_for_update(connection)) <= 1
             ):
                 raise HTTPException(409, "Không thể hạ quyền Quản trị viên cuối cùng của hệ thống.")
+            if target["role"] == "STAFF" and role != "STAFF":
+                self.accounts.replace_staff_cinemas(connection, target_id, [])
             updated = self.accounts.update_role(connection, target_id, role)
             updated["tier"] = member_tier(updated["total_spent"])
             return updated
+
+    def assign_staff_cinemas(self, target_id, cinema_ids):
+        with self.db.transaction() as connection:
+            account = self.accounts.lock_account(connection, target_id)
+            if not account:
+                raise HTTPException(404, "Không tìm thấy tài khoản")
+            if account["role"] != "STAFF":
+                raise HTTPException(409, "Chỉ phân công rạp cho nhân viên.")
+            self.accounts.replace_staff_cinemas(connection, target_id, cinema_ids)
 
     def change_password(
         self,
