@@ -82,6 +82,7 @@ Mỗi `/health` chạy một truy vấn PostgreSQL và trả `{"status":"ok"}` k
 | `RABBITMQ_URL` | Địa chỉ AMQP. Cấu hình demo dùng `127.0.0.1:5672`. |
 | `CATALOG_URL`, `PAYMENT_URL` | Địa chỉ REST mà Booking gọi. Mặc định lần lượt là cổng 8001 và 8002. |
 | `HOLD_SECONDS` | Thời hạn giữ ghế. Mặc định 300 giây, phạm vi 1–3600. |
+| `CHECKIN_OPENS_MINUTES`, `CHECKIN_CLOSES_MINUTES` | Khung giờ soát vé quanh giờ chiếu. Mặc định mở 30 phút trước và đóng 30 phút sau giờ chiếu. Khi demo với suất ở các ngày sau, đặt `CHECKIN_OPENS_MINUTES=10080`. |
 
 `.env.example` và `uv.lock` nằm trong Git để người khác có thể dựng lại môi trường. `.env`, môi trường ảo, cache và thư mục `.runtime/` chứa bộ cài RabbitMQ cục bộ cùng dữ liệu thử nghiệm được loại khỏi Git.
 

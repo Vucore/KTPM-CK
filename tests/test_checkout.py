@@ -102,7 +102,9 @@ def system(monkeypatch):
     broker = TestBroker()
     network = SimpleNamespace(payment_online=True)
     monkeypatch.setattr(pika, "BlockingConnection", broker.connection)
-    settings = Settings(dsn, internal_key="test-key-that-is-long-enough", hold_seconds=30)
+    settings = Settings(
+        dsn, internal_key="test-key-that-is-long-enough", hold_seconds=30, checkin_opens_minutes=3 * 24 * 60
+    )
     with ExitStack() as clients:
         catalog = clients.enter_context(TestClient(catalog_api.create_app(settings)))
         payment = clients.enter_context(TestClient(payment_api.create_app(settings)))
