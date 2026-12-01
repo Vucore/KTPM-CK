@@ -583,6 +583,7 @@ def authz_harness(monkeypatch):
 
 def test_auth_and_guest_vs_protected_routes(authz_harness):
     with authz_harness.new_guest() as guest:
+        assert guest.post("/api/checkout", json={}).status_code == 404
         # AUTH-001..004: public catalog & seat map
         assert guest.get("/").status_code == 200
         assert guest.get("/api/screenings").status_code == 200
@@ -601,11 +602,8 @@ def test_auth_and_guest_vs_protected_routes(authz_harness):
         assert guest.post(f"/api/admin/tickets/{uuid4()}/check-in").status_code == 401
 
         # Guest cannot redeem member points (BOOK-009 / auth requirement)
-        redeem_res = guest.post(
-            "/api/checkout",
-            json={"screening_id": "scr-1", "seats": ["A1"], "redeem_points": 5},
-            headers={"Idempotency-Key": str(uuid4())},
-        )
+        hold = guest.post("/api/holds", json={"screening_id": "scr-1", "seats": ["A1"]}, headers={"Idempotency-Key": str(uuid4())}).json()
+        redeem_res = guest.post(f"/api/bookings/{hold['id']}/quote", json={"redeem_points": 5})
         assert redeem_res.status_code == 401
 
 
@@ -780,14 +778,14 @@ def test_idor_for_bookings_checkout_and_tickets(authz_harness):
         assert user_b.get(f"/api/tickets/{user_ticket_code}/qr.svg").status_code == 404
         assert guest_stranger.get(f"/api/tickets/{user_ticket_code}").status_code == 404
 
-        # 2. Guest legacy /api/checkout binds hold_owner so strangers cannot read, save, cancel, or simulate payment
+        # 2. Guest /api/holds binds hold_owner so strangers cannot read, save, cancel, or simulate payment
         guest_checkout = guest_owner.post(
-            "/api/checkout",
+            "/api/holds",
             json={"screening_id": "scr-1", "seats": ["A2"]},
             headers={"Idempotency-Key": str(uuid4())},
         )
         assert guest_checkout.status_code == 201
-        guest_booking_id = UUID(guest_checkout.json()["booking"]["id"])
+        guest_booking_id = UUID(guest_checkout.json()["id"])
         assert authz_harness.booking_repo.bookings[guest_booking_id]["hold_owner"] is not None
 
         for stranger in (guest_stranger, user_b):
@@ -885,7 +883,7 @@ def test_server_side_pricing_csrf_origin_and_http_methods(authz_harness):
 
         # BOOK-009: Client cannot tamper seat/concession price or total via extra payload fields
         res = user_a.post(
-            "/api/checkout",
+            "/api/holds",
             json={
                 "screening_id": "scr-1",
                 "seats": ["A4"],
@@ -896,9 +894,10 @@ def test_server_side_pricing_csrf_origin_and_http_methods(authz_harness):
             headers={"Idempotency-Key": str(uuid4())},
         )
         assert res.status_code == 201
-        booking = res.json()["booking"]
-        assert booking["concessions_amount"] == 89000
-        assert booking["amount"] > 89000
+        booking = res.json()
+        quote = user_a.post(f"/api/bookings/{booking['id']}/quote", json={"concessions": [{"id": "combo-1-big", "quantity": 1, "price": 1}], "amount": 1}).json()
+        assert quote["concessions_amount"] == 89000
+        assert quote["amount"] > 89000
 
 
 def test_internal_service_key_boundaries(monkeypatch):

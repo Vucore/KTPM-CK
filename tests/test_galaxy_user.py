@@ -1,6 +1,6 @@
 from uuid import uuid4
 
-from tests.test_checkout import simulate, system, wait_for  # noqa: F401
+from tests.test_checkout import simulate, staged_checkout, system, wait_for  # noqa: F401
 
 
 def test_dut_cinema_catalog_home_movie_detail_and_cancel_flow(system):  # noqa: F811
@@ -18,15 +18,13 @@ def test_dut_cinema_catalog_home_movie_detail_and_cancel_flow(system):  # noqa: 
     assert movie.json()["age_rating"] == "T13"
 
     # Checkout with concessions + promo code, then cancel hold
-    res = system.web.post(
-        "/api/checkout",
-        json={
+    res = staged_checkout(system.web,
+        payload={
             "screening_id": system.screening,
             "seats": ["E1"],
             "concessions": [{"id": "combo-1-big", "quantity": 1}],
             "promo_code": "DUT20",
         },
-        headers={"Idempotency-Key": str(uuid4())},
     )
     assert res.status_code == 201, res.text
     booking = res.json()["booking"]
@@ -53,10 +51,8 @@ def test_gstar_profile_and_points_earned_on_confirmation(system):  # noqa: F811
     assert updated.status_code == 200
     assert updated.json()["full_name"] == "Nguyễn Minh"
 
-    res = system.web.post(
-        "/api/checkout",
-        json={"screening_id": system.screening, "seats": ["A3"]},
-        headers={"Idempotency-Key": str(uuid4())},
+    res = staged_checkout(system.web,
+        payload={"screening_id": system.screening, "seats": ["A3"]},
     )
     assert res.status_code == 201
     booking_id = res.json()["booking"]["id"]

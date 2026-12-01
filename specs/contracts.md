@@ -8,7 +8,7 @@ Booking phục vụ trang web và API công khai của bản demo. Mã đơn và
 | Catalog `GET /screenings`, `GET /screenings/{id}` | Danh sách suất tương lai hoặc chi tiết suất kèm ghế. Danh sách trả `movie_id` và `auditorium_id` để giao diện nhóm theo phim và phòng. |
 | Booking `GET /api/screenings`, `GET /api/screenings/{id}/seats` | Danh sách suất và sơ đồ ghế theo trạng thái. |
 | Booking `GET /api/screenings/{id}/updates` | SSE báo thay đổi sau khi một đơn của suất được xác nhận. |
-| Booking `POST /api/checkout` | Nhận suất, danh sách ghế và tên tùy chọn. Trả 201 cùng `booking` và `payment`. |
+| Booking `POST /api/holds` | Nhận suất, danh sách ghế và tên tùy chọn. Trả 201 với đơn DRAFT. Dùng `/api/bookings/{id}/quote` để báo giá, `/prepare` để chốt giá và tạo phiên thanh toán. |
 | Booking `GET /api/bookings/{id}`, `GET /api/bookings/{id}/payment` | Đọc đơn kèm vé hoặc phiên thanh toán. Đơn trả `expires_at`, `server_now` và cờ `saved` cho phiên hiện tại. |
 | Booking `POST /api/bookings/{id}/payment/simulate` | Nhận `outcome` là `success` hoặc `decline` và `delay_seconds` từ 0–120, mặc định 0. Mã 202 cho biết yêu cầu đã được nhận. Kết quả đọc từ API phiên thanh toán và API đơn. |
 | Booking `GET /api/tickets/{code}` | Đọc một vé theo UUID. Phản hồi gồm `code`, `seat`, `movie_title`, `auditorium`, `starts_at`. |
@@ -23,9 +23,9 @@ Quyền truy cập API đơn, thanh toán và lịch sử tuân theo [đặc t�
 
 Các yêu cầu ghi dữ liệu công khai kiểm tra header `Origin` nếu header này được gửi. API trả 403 nếu origin khác địa chỉ Booking. Các endpoint tài khoản có thể trả 429 với `Retry-After` khi vượt giới hạn lượt thử.
 
-Checkout và simulate yêu cầu `Idempotency-Key` là UUID. Gửi lại cùng khóa và dữ liệu sau timeout để tiếp tục đơn hoặc lượt thanh toán cũ. Dùng khóa mới cho thao tác mới. Gửi lại cùng khóa với dữ liệu khác trả 409.
+Giữ ghế (`POST /api/holds`) và simulate yêu cầu `Idempotency-Key` là UUID. Gửi lại cùng khóa và dữ liệu sau timeout để tiếp tục đơn hoặc lượt thanh toán cũ. Dùng khóa mới cho thao tác mới. Gửi lại cùng khóa với dữ liệu khác trả 409.
 
-Ví dụ nội dung JSON của checkout với một suất có trong kết quả `GET /api/screenings`.
+Ví dụ nội dung JSON của yêu cầu giữ ghế với một suất có trong kết quả `GET /api/screenings`.
 
 ```json
 {"screening_id":"saigon-evening","seats":["A1","A2"],"customer_name":"Minh"}

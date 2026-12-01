@@ -18,6 +18,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from cinema.booking.admin_api import create_admin_router
+from cinema.booking.admin_service import AdminService
 from cinema.booking.auth import (
     SESSION_LIFETIME,
     AuthService,
@@ -42,20 +44,11 @@ from cinema.booking.seat_updates import SeatChangeListener
 from cinema.booking.services import (
     BookingService,
     CatalogClient,
-    CheckoutFacade,
     HoldSeatsUseCase,
     PaymentClient,
 )
 from cinema.common import Database, ServiceClient, Settings, configure_http
 from cinema.contracts import (
-    AdminAuditoriumInput,
-    AdminBlogPostInput,
-    AdminCinemaInput,
-    AdminConcessionInput,
-    AdminMovieInput,
-    AdminPromotionInput,
-    AdminRoleUpdate,
-    AdminScreeningInput,
     BookingOptions,
     CheckoutRequest,
     SeatHold,
@@ -115,7 +108,6 @@ def create_app(settings: Settings | None = None, downstream: httpx.BaseTransport
         settings.hold_seconds,
         accounts_repo,
     )
-    checkout = CheckoutFacade(hold, payment)
     outbox = Outbox(db, "cinema_booking")
     service = BookingService(
         db, bookings, seats, tickets, outbox, BookingObservers([log_confirmation]), accounts_repo
@@ -191,8 +183,6 @@ def create_app(settings: Settings | None = None, downstream: httpx.BaseTransport
 
     Viewer = Annotated[BookingViewer, Depends(viewer)]
     Account = Annotated[dict, Depends(signed_in_account)]
-    StaffAccount = Annotated[dict, Depends(staff_account)]
-    AdminAccount = Annotated[dict, Depends(admin_account)]
     same_origin = [Depends(require_same_origin)]
 
     def sign_in(authenticate, credentials, request, response):
@@ -280,7 +270,7 @@ def create_app(settings: Settings | None = None, downstream: httpx.BaseTransport
 
     @app.post("/api/holds", status_code=201, dependencies=same_origin)
     def reserve_seats(payload: SeatHold, key: RequestKey, current: Viewer):
-        return hold.execute(CheckoutRequest(**payload.model_dump()), key, current, draft=True)
+        return hold.execute(CheckoutRequest(**payload.model_dump()), key, current)
 
     @app.post("/api/bookings/{booking_id}/quote", dependencies=same_origin)
     def preview_options(booking_id: UUID, payload: BookingOptions, current: Viewer):
@@ -290,10 +280,6 @@ def create_app(settings: Settings | None = None, downstream: httpx.BaseTransport
     def finalize_options(booking_id: UUID, payload: BookingOptions, current: Viewer):
         booking = hold.options(booking_id, payload, current, commit=True)
         return {"booking": booking, "payment": payment.create(booking_id, booking["amount"])}
-
-    @app.post("/api/checkout", status_code=201, dependencies=same_origin)
-    def start_checkout(payload: CheckoutRequest, key: RequestKey, current: Viewer):
-        return checkout.start(payload, key, current)
 
     @app.get("/api/my-bookings")
     def my_bookings(current: Viewer):
@@ -340,102 +326,9 @@ def create_app(settings: Settings | None = None, downstream: httpx.BaseTransport
     def ticket_detail(code: UUID, current: Viewer):
         return service.ticket(code, current)
 
-    # ---------------- ADMIN & STAFF ENDPOINTS ----------------
-    @app.get("/api/admin/overview")
-    def admin_overview(admin: AdminAccount):
-        return service.admin_overview()
-
-    @app.get("/api/admin/bookings")
-    def admin_bookings(staff: StaffAccount, status: str | None = None, q: str | None = None):
-        return service.admin_bookings(status, q)
-
-    @app.post("/api/admin/tickets/{code}/check-in", dependencies=same_origin)
-    def admin_check_in_ticket(code: UUID, staff: StaffAccount):
-        return service.check_in_ticket(code, staff["id"])
-
-    @app.get("/api/admin/catalog")
-    def admin_catalog(admin: AdminAccount):
-        return catalog.admin_snapshot()
-
-    @app.post("/api/admin/movies", status_code=201, dependencies=same_origin)
-    def admin_create_movie(payload: AdminMovieInput, admin: AdminAccount):
-        return catalog.save_movie(payload)
-
-    @app.put("/api/admin/movies/{movie_id}", dependencies=same_origin)
-    def admin_update_movie(movie_id: str, payload: AdminMovieInput, admin: AdminAccount):
-        return catalog.save_movie(payload, movie_id)
-
-    @app.delete("/api/admin/movies/{movie_id}", status_code=204, dependencies=same_origin)
-    def admin_delete_movie(movie_id: str, admin: AdminAccount):
-        catalog.delete_movie(movie_id)
-
-    @app.post("/api/admin/cinemas", status_code=201, dependencies=same_origin)
-    def admin_create_cinema(payload: AdminCinemaInput, admin: AdminAccount):
-        return catalog.save_cinema(payload)
-
-    @app.put("/api/admin/cinemas/{cinema_id}", dependencies=same_origin)
-    def admin_update_cinema(cinema_id: str, payload: AdminCinemaInput, admin: AdminAccount):
-        return catalog.save_cinema(payload, cinema_id)
-
-    @app.post("/api/admin/auditoriums", status_code=201, dependencies=same_origin)
-    def admin_create_auditorium(payload: AdminAuditoriumInput, admin: AdminAccount):
-        return catalog.save_auditorium(payload)
-
-    @app.post("/api/admin/screenings", status_code=201, dependencies=same_origin)
-    def admin_create_screening(payload: AdminScreeningInput, admin: AdminAccount):
-        return catalog.save_screening(payload)
-
-    @app.put("/api/admin/screenings/{screening_id}", dependencies=same_origin)
-    def admin_update_screening(screening_id: str, payload: AdminScreeningInput, admin: AdminAccount):
-        return catalog.save_screening(payload, screening_id)
-
-    @app.delete("/api/admin/screenings/{screening_id}", status_code=204, dependencies=same_origin)
-    def admin_delete_screening(screening_id: str, admin: AdminAccount):
-        service.ensure_screening_deletable(screening_id)
-        catalog.delete_screening(screening_id)
-
-    @app.post("/api/admin/concessions", status_code=201, dependencies=same_origin)
-    def admin_create_concession(payload: AdminConcessionInput, admin: AdminAccount):
-        return catalog.save_concession(payload)
-
-    @app.put("/api/admin/concessions/{concession_id}", dependencies=same_origin)
-    def admin_update_concession(concession_id: str, payload: AdminConcessionInput, admin: AdminAccount):
-        return catalog.save_concession(payload, concession_id)
-
-    @app.delete("/api/admin/concessions/{concession_id}", status_code=204, dependencies=same_origin)
-    def admin_delete_concession(concession_id: str, admin: AdminAccount):
-        catalog.delete_concession(concession_id)
-
-    @app.post("/api/admin/promotions", status_code=201, dependencies=same_origin)
-    def admin_create_promotion(payload: AdminPromotionInput, admin: AdminAccount):
-        return catalog.save_promotion(payload)
-
-    @app.put("/api/admin/promotions/{promotion_id}", dependencies=same_origin)
-    def admin_update_promotion(promotion_id: str, payload: AdminPromotionInput, admin: AdminAccount):
-        return catalog.save_promotion(payload, promotion_id)
-
-    @app.delete("/api/admin/promotions/{promotion_id}", status_code=204, dependencies=same_origin)
-    def admin_delete_promotion(promotion_id: str, admin: AdminAccount):
-        catalog.delete_promotion(promotion_id)
-
-    @app.post("/api/admin/blog-posts", status_code=201, dependencies=same_origin)
-    def admin_create_blog_post(payload: AdminBlogPostInput, admin: AdminAccount):
-        return catalog.save_blog_post(payload)
-
-    @app.put("/api/admin/blog-posts/{post_id}", dependencies=same_origin)
-    def admin_update_blog_post(post_id: str, payload: AdminBlogPostInput, admin: AdminAccount):
-        return catalog.save_blog_post(payload, post_id)
-
-    @app.delete("/api/admin/blog-posts/{post_id}", status_code=204, dependencies=same_origin)
-    def admin_delete_blog_post(post_id: str, admin: AdminAccount):
-        catalog.delete_blog_post(post_id)
-
-    @app.get("/api/admin/accounts")
-    def admin_list_accounts(admin: AdminAccount):
-        return auth.list_accounts()
-
-    @app.patch("/api/admin/accounts/{account_id}/role", dependencies=same_origin)
-    def admin_update_role(account_id: UUID, payload: AdminRoleUpdate, admin: AdminAccount):
-        return auth.update_role(admin["id"], account_id, payload.role)
+    app.include_router(create_admin_router(
+        AdminService(bookings, auth, catalog, service), auth, catalog,
+        admin_account, staff_account, same_origin,
+    ))
 
     return app

@@ -124,12 +124,30 @@ def system(monkeypatch):
         yield SimpleNamespace(web=booking, dsn=dsn, screening=screening_id, broker=broker, network=network)
 
 
+def staged_checkout(web, payload, key=None):
+    hold = web.post("/api/holds", json=payload, headers={"Idempotency-Key": str(key or uuid4())})
+    if hold.status_code != 201:
+        return hold
+    booking = hold.json()
+    path = f"/api/bookings/{booking['id']}"
+    if booking["checkout_phase"] == "DRAFT":
+        options = {k: v for k, v in payload.items() if k in {"concessions", "promo_code", "redeem_points"}}
+        prepared = web.post(path + "/prepare", json=options)
+        if prepared.status_code != 200:
+            return prepared
+        data = prepared.json()
+    else:
+        payment = web.get(path + "/payment")
+        if payment.status_code != 200:
+            payment = web.post(path + "/payment")
+        if payment.status_code != 200:
+            return payment
+        data = {"booking": booking, "payment": payment.json()}
+    return httpx.Response(201, json=data)
+
+
 def checkout(system, seats, key=None):
-    return system.web.post(
-        "/api/checkout",
-        json={"screening_id": system.screening, "seats": seats},
-        headers={"Idempotency-Key": str(key or uuid4())},
-    )
+    return staged_checkout(system.web, {"screening_id": system.screening, "seats": seats}, key)
 
 
 def simulate(system, booking_id, outcome="success", delay=0, key=None):
@@ -201,7 +219,10 @@ def test_late_payment_refunds_once_and_preserves_reallocated_seat(system):
     assert system.web.get(path).json()["status"] == "EXPIRED"
     replacement = checkout(system, ["A1"])
     assert replacement.status_code == 201
-    assert simulate(system, booking["id"]).status_code == 202
+    # A delayed success can still arrive from a previously initiated payment.
+    with psycopg.connect(system.dsn) as connection:
+        connection.execute("UPDATE cinema_payment.payments SET status = 'SUCCEEDED', provider_reference = 'DEMO' WHERE id = %s", (payment["id"],))
+    system.broker.messages[QUEUES["payment.succeeded"]].append(json.dumps({"payment_id": payment["id"], "booking_id": booking["id"], "amount": booking["amount"]}).encode())
     wait_for(lambda: system.web.get(path + "/payment").json(), lambda row: row["status"] == "REFUNDED")
     event = {"payment_id": payment["id"], "booking_id": booking["id"], "amount": booking["amount"]}
     queue = system.broker.messages[QUEUES["payment.succeeded"]]

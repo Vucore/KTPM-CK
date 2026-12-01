@@ -24,7 +24,7 @@ Hệ thống định nghĩa 4 mức truy cập (kiểm chứng tại [api.py](..
 | Nhóm chức năng / Endpoint | Guest | USER | STAFF | ADMIN | Ghi chú |
 |---|---|---|---|---|---|
 | Trang chủ, danh mục phim, lịch chiếu, sơ đồ ghế (`GET /`, `/api/screenings`, `/api/catalog/home`, `/api/movies/{id}`, `/api/screenings/{id}/seats`) | Allow | Allow | Allow | Allow | Công khai |
-| Giữ ghế, xem đơn, chọn combo/promo, hủy giữ, thanh toán mô phỏng (`/api/holds`, `/api/checkout`, `/api/bookings/{id}*`) | Own (theo trình duyệt `hold_owner`) | Own (theo `account_id` hoặc `browser_key` cùng trình duyệt) | Own | Own | Người lạ nhận `404` trên cả `GET` lẫn thao tác ghi |
+| Giữ ghế, xem đơn, chọn combo/promo, hủy giữ, thanh toán mô phỏng (`/api/holds`, `/api/holds`, `/api/bookings/{id}*`) | Own (theo trình duyệt `hold_owner`) | Own (theo `account_id` hoặc `browser_key` cùng trình duyệt) | Own | Own | Người lạ nhận `404` trên cả `GET` lẫn thao tác ghi |
 | Đổi điểm D-Star (`redeem_points > 0`) | Deny (`401`) | Allow (điểm của mình) | Allow | Allow | Bắt buộc đăng nhập |
 | Lịch sử đặt vé (`/api/my-bookings*`) | Own (phạm vi `browser`) | Own (phạm vi `account`) | Own | Own | Cô lập theo session/browser |
 | Tra cứu chi tiết vé & mã QR (`GET /api/tickets/{code}`, `/qr.svg`) | Own (nếu là đơn Guest cùng trình duyệt) | Own | Allow (tất cả vé) | Allow (tất cả vé) | Người lạ nhận `404`; không trả `booking_id` |
@@ -58,7 +58,7 @@ Các nhóm ca kiểm thử được tự động kiểm chứng:
 1. `test_auth_and_guest_vs_protected_routes` (`AUTH-001`..`AUTH-012`): quyền công khai của `Guest`, mã `401` trên endpoint yêu cầu đăng nhập và chặn `Guest` đổi điểm D-Star.
 2. `test_user_and_staff_rbac_across_all_admin_routes` (`USER-012`..`018`, `STAFF-004`..`013`): xác nhận `USER` và `STAFF` bị trả `403` trên toàn bộ endpoint và HTTP method (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`) chỉ dành cho `ADMIN`.
 3. `test_admin_role_management_and_last_admin_protection` (`ADMIN-002`, `ADMIN-008`, `ADMIN-016`): đổi role hợp lệ, chặn Admin tự hạ quyền (`409`) và chặn hạ quyền Quản trị viên cuối cùng (`409`).
-4. `test_idor_for_bookings_checkout_and_tickets` (`IDOR-001`..`007`, `USER-008`): kiểm tra chéo tài khoản và chéo trình duyệt (kể cả đơn `Guest` tạo qua `/api/checkout`) đều nhận `404` khi truy cập đơn/vé/QR của người khác; `STAFF` vẫn soi và check-in được vé hợp lệ.
+4. `test_idor_for_bookings_checkout_and_tickets` (`IDOR-001`..`007`, `USER-008`): kiểm tra chéo tài khoản và chéo trình duyệt (kể cả đơn `Guest` tạo qua `/api/holds`) đều nhận `404` khi truy cập đơn/vé/QR của người khác; `STAFF` vẫn soi và check-in được vé hợp lệ.
 5. `test_server_side_pricing_csrf_origin_and_http_methods` (`API-015`, `BOOK-006`..`009`): chặn `Origin` giả mạo (`403`), chặn HTTP method không hỗ trợ (`405`), và tính lại giá ghế/combo ở server khi client gửi kèm `price`/`amount`/`discount_amount` giả.
 6. `test_internal_service_key_boundaries`: xác nhận `Catalog` (`/admin/*`) và `Payment` (`/payments*`) trả `403` nếu thiếu hoặc sai `X-Internal-Key`.
 

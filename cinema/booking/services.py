@@ -212,7 +212,7 @@ class HoldSeatsUseCase:
         self.hold_duration = timedelta(seconds=hold_seconds)
         self.accounts = accounts or AccountRepository()
 
-    def execute(self, request: CheckoutRequest, key: UUID, viewer: BookingViewer, *, draft=False):
+    def execute(self, request: CheckoutRequest, key: UUID, viewer: BookingViewer):
         labels = sorted(set(request.seats))
         if len(labels) != len(request.seats):
             raise HTTPException(422, "Danh sách ghế bị trùng")
@@ -221,8 +221,7 @@ class HoldSeatsUseCase:
         fingerprint_parts = [request.screening_id, labels, customer]
         if concession_requests or promo_code or request.redeem_points:
             fingerprint_parts.extend([concession_requests, promo_code, request.redeem_points])
-        if draft:
-            fingerprint_parts.append("seat-hold")
+        fingerprint_parts.append("seat-hold")
         data = json.dumps(fingerprint_parts, ensure_ascii=False)
         fingerprint = hashlib.sha256(data.encode()).hexdigest()
 
@@ -269,7 +268,7 @@ class HoldSeatsUseCase:
                 "customer_name": customer,
                 **quote,
                 "hold_owner": viewer.history_key,
-                "checkout_phase": "DRAFT" if draft else "LEGACY",
+                "checkout_phase": "DRAFT",
                 "expires_at": min(now + self.hold_duration, screening["starts_at"]),
             }
             self.bookings.insert(connection, booking)
@@ -424,25 +423,6 @@ class HoldSeatsUseCase:
         return None
 
 
-class CheckoutFacade:
-    def __init__(self, hold: HoldSeatsUseCase, payment: PaymentClient):
-        self.hold = hold
-        self.payment = payment
-
-    def start(self, request: CheckoutRequest, key: UUID, viewer: BookingViewer):
-        booking = self.hold.execute(request, key, viewer)
-        if booking["status"] == "HELD":
-            payment = self.payment.create(booking["id"], booking["amount"])
-        else:
-            try:
-                payment = self.payment.find(booking["id"])
-            except HTTPException as error:
-                if error.status_code != 404:
-                    raise
-                raise HTTPException(409, "Đơn đã hết hạn trước khi tạo phiên thanh toán") from error
-        return {"booking": booking, "payment": payment}
-
-
 class BookingService:
     def __init__(
         self,
@@ -502,7 +482,7 @@ class BookingService:
         with self.db.transaction() as connection:
             booking = self.bookings.lock(connection, booking_id)
             require_owner(booking, viewer)
-            if booking["checkout_phase"] == "LEGACY" or booking["attempt_key"]:
+            if booking["attempt_key"]:
                 payment = payment_client.find(booking_id)
                 if payment["status"] not in {"PENDING", "DECLINED"} or (
                     booking["attempt_key"] and payment["last_attempt"] != str(booking["attempt_key"])
@@ -533,8 +513,6 @@ class BookingService:
         with self.db.transaction() as connection:
             row = self.bookings.lock(connection, booking_id)
             require_owner(row, viewer)
-            if row["checkout_phase"] == "LEGACY":
-                return payment_client.simulate(booking_id, key, request)
             seats = self.seats.lock(connection, row["screening_id"], row["seats"])
             now = database_time(connection)
             if row["checkout_phase"] != "READY":
