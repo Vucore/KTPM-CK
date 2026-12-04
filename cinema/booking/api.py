@@ -35,6 +35,7 @@ from cinema.booking.auth_repository import AccountRepository
 from cinema.booking.domain import (
     BookingObservers,
     CheckInWindow,
+    CheckoutPricing,
     Pricing,
     SeatMapObserver,
     WeekdayPricing,
@@ -46,13 +47,13 @@ from cinema.booking.seat_updates import SeatChangeListener
 from cinema.booking.services import (
     BookingService,
     CatalogClient,
+    CheckoutService,
     HoldSeatsUseCase,
     PaymentClient,
 )
 from cinema.common import Database, ServiceClient, Settings, configure_http
 from cinema.contracts import (
     BookingOptions,
-    CheckoutRequest,
     SeatHold,
     SimulatePayment,
 )
@@ -71,7 +72,12 @@ def cookie_token(request: Request, name: str) -> str | None:
 
 def set_cookie(request: Request, response: Response, name: str, token: str, lifetime: int):
     response.set_cookie(
-        name, token, max_age=lifetime, secure=request.url.scheme == "https", httponly=True, samesite="lax",
+        name,
+        token,
+        max_age=lifetime,
+        secure=request.url.scheme == "https",
+        httponly=True,
+        samesite="lax",
     )
 
 
@@ -108,8 +114,8 @@ def create_app(settings: Settings | None = None, downstream: httpx.BaseTransport
         Pricing(WeekdayPricing(), WeekendPricing()),
         catalog,
         settings.hold_seconds,
-        accounts_repo,
     )
+    checkout = CheckoutService(db, bookings, catalog, payment, accounts_repo, CheckoutPricing())
     outbox = Outbox(db, "cinema_booking")
     service = BookingService(
         db,
@@ -207,7 +213,8 @@ def create_app(settings: Settings | None = None, downstream: httpx.BaseTransport
     @app.get("/", include_in_schema=False)
     def home(request: Request):
         response = FileResponse(
-            WEB / "index.html", headers={"Cache-Control": "private, no-cache", "Referrer-Policy": "same-origin"},
+            WEB / "index.html",
+            headers={"Cache-Control": "private, no-cache", "Referrer-Policy": "same-origin"},
         )
         browser_token(request, response)
         return response
@@ -246,7 +253,9 @@ def create_app(settings: Settings | None = None, downstream: httpx.BaseTransport
     @app.post("/api/auth/logout", status_code=204, dependencies=same_origin)
     def logout(request: Request, response: Response):
         auth.logout(cookie_token(request, ACCOUNT_COOKIE))
-        response.delete_cookie(ACCOUNT_COOKIE, secure=request.url.scheme == "https", httponly=True, samesite="lax")
+        response.delete_cookie(
+            ACCOUNT_COOKIE, secure=request.url.scheme == "https", httponly=True, samesite="lax"
+        )
         response.headers["Cache-Control"] = "no-store"
 
     @app.get("/api/screenings")
@@ -282,20 +291,22 @@ def create_app(settings: Settings | None = None, downstream: httpx.BaseTransport
 
     @app.post("/api/holds", status_code=201, dependencies=same_origin)
     def reserve_seats(payload: SeatHold, key: RequestKey, current: Viewer):
-        return hold.execute(CheckoutRequest(**payload.model_dump()), key, current)
+        return hold.execute(payload, key, current)
 
     @app.post("/api/bookings/{booking_id}/quote", dependencies=same_origin)
     def preview_options(booking_id: UUID, payload: BookingOptions, current: Viewer):
-        return hold.options(booking_id, payload, current, commit=False)
+        return checkout.quote(booking_id, payload, current)
 
     @app.post("/api/bookings/{booking_id}/prepare", dependencies=same_origin)
     def finalize_options(booking_id: UUID, payload: BookingOptions, current: Viewer):
-        booking = hold.options(booking_id, payload, current, commit=True)
-        return {"booking": booking, "payment": payment.create(booking_id, booking["amount"])}
+        return checkout.prepare(booking_id, payload, current)
 
     @app.get("/api/my-bookings")
     def my_bookings(current: Viewer):
-        return {"scope": "account" if current.account_id else "browser", "bookings": service.saved_bookings(current)}
+        return {
+            "scope": "account" if current.account_id else "browser",
+            "bookings": service.saved_bookings(current),
+        }
 
     @app.put("/api/my-bookings/{booking_id}", status_code=204, dependencies=same_origin)
     def save_booking(booking_id: UUID, current: Viewer):
@@ -338,9 +349,13 @@ def create_app(settings: Settings | None = None, downstream: httpx.BaseTransport
     def ticket_detail(code: UUID, current: Viewer):
         return service.ticket(code, current)
 
-    app.include_router(create_admin_router(
-        AdminService(bookings, auth, catalog, service), auth, catalog,
-        admin_account, staff_account, same_origin,
-    ))
+    app.include_router(
+        create_admin_router(
+            AdminService(auth, catalog, service),
+            admin_account,
+            staff_account,
+            same_origin,
+        )
+    )
 
     return app
