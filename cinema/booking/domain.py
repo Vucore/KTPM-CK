@@ -92,6 +92,23 @@ def calculate_discount(
     return discount, points_used
 
 
+class CheckoutPricing:
+    """Pure checkout calculation; catalog data and point balance are supplied by the caller."""
+
+    def total(self, seat_amount: int, items: tuple, redeem_points: int, available_points: int) -> dict:
+        concessions, concessions_amount, promo, promo_code = items
+        subtotal = seat_amount + concessions_amount
+        discount, points_used = calculate_discount(subtotal, promo, redeem_points, available_points)
+        return {
+            "concessions": concessions,
+            "concessions_amount": concessions_amount,
+            "discount_amount": discount,
+            "promo_code": promo_code,
+            "points_redeemed": points_used,
+            "amount": subtotal - discount,
+        }
+
+
 # ---------------------------------------------------------------------------
 # State: vòng đời đơn đặt vé khi nhận sự kiện payment.succeeded
 # ---------------------------------------------------------------------------

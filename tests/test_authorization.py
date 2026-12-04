@@ -251,6 +251,9 @@ class InMemoryBookingRepo:
         self.bookings: dict[UUID, dict] = {}
         self.saved: set[tuple[str, UUID]] = set()
 
+    def finalize_options(self, connection, booking_id, signature, quote):
+        self.bookings[booking_id].update(quote, checkout_phase="READY", options_hash=signature)
+
     def by_key(self, connection, key):
         for b in self.bookings.values():
             if b["request_key"] == key:

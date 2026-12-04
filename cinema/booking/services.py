@@ -5,7 +5,6 @@ from urllib.parse import quote
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
-from psycopg.types.json import Jsonb
 
 from cinema.booking.auth import BookingViewer
 from cinema.booking.auth_repository import AccountRepository
@@ -15,14 +14,14 @@ from cinema.booking.domain import (
     BookingObservers,
     CheckInRejected,
     CheckInWindow,
+    CheckoutPricing,
     Pricing,
     TicketBuilder,
-    calculate_discount,
     ticket_state,
 )
 from cinema.booking.repositories import BookingRepository, ScreeningSeatRepository, TicketRepository
 from cinema.common import Database, ServiceClient
-from cinema.contracts import BookingOptions, CheckoutRequest, PaymentEvent, SimulatePayment
+from cinema.contracts import BookingOptions, PaymentEvent, SeatHold, SimulatePayment
 from cinema.messaging import Outbox, RejectedEvent
 
 
@@ -205,7 +204,6 @@ class HoldSeatsUseCase:
         pricing: Pricing,
         catalog: CatalogClient,
         hold_seconds: int,
-        accounts: AccountRepository | None = None,
     ):
         self.db = db
         self.bookings = bookings
@@ -213,17 +211,13 @@ class HoldSeatsUseCase:
         self.pricing = pricing
         self.catalog = catalog
         self.hold_duration = timedelta(seconds=hold_seconds)
-        self.accounts = accounts or AccountRepository()
 
-    def execute(self, request: CheckoutRequest, key: UUID, viewer: BookingViewer):
+    def execute(self, request: SeatHold, key: UUID, viewer: BookingViewer):
         labels = sorted(set(request.seats))
         if len(labels) != len(request.seats):
             raise HTTPException(422, "Danh sách ghế bị trùng")
         customer = (request.customer_name or "").strip() or None
-        promo_code, concession_requests = self._normalize(request, viewer)
         fingerprint_parts = [request.screening_id, labels, customer]
-        if concession_requests or promo_code or request.redeem_points:
-            fingerprint_parts.extend([concession_requests, promo_code, request.redeem_points])
         fingerprint_parts.append("seat-hold")
         data = json.dumps(fingerprint_parts, ensure_ascii=False)
         fingerprint = hashlib.sha256(data.encode()).hexdigest()
@@ -233,7 +227,6 @@ class HoldSeatsUseCase:
                 return existing
 
         screening = self.catalog.screening(request.screening_id)
-        items = self._items(promo_code, concession_requests)
         with self.db.transaction() as connection:
             self.bookings.lock_key(connection, key)
             if existing := self._existing(connection, key, fingerprint, viewer):
@@ -254,7 +247,6 @@ class HoldSeatsUseCase:
                 raise HTTPException(409, f"Ghế {', '.join(conflicts)} vừa được giữ hoặc bán.")
 
             seat_amount = self.pricing.total(screening["starts_at"], screening["base_price"], rows)
-            quote = self._price(connection, seat_amount, items, request, viewer)
             booking_id = uuid4()
             booking = {
                 "id": booking_id,
@@ -269,17 +261,61 @@ class HoldSeatsUseCase:
                 "screening_format": screening.get("format", "2D Phụ đề"),
                 "seats": labels,
                 "customer_name": customer,
-                **quote,
+                "amount": seat_amount,
+                "concessions": [],
+                "concessions_amount": 0,
+                "discount_amount": 0,
+                "promo_code": None,
+                "points_redeemed": 0,
                 "hold_owner": viewer.history_key,
                 "checkout_phase": "DRAFT",
                 "expires_at": min(now + self.hold_duration, screening["starts_at"]),
             }
             self.bookings.insert(connection, booking)
             self.seats.hold(connection, booking)
-            self._redeem(connection, viewer, booking_id, quote["points_redeemed"], screening["title"])
             if viewer.history_key:
                 self.bookings.save(connection, viewer.history_key, booking["id"])
             return self.bookings.detail(connection, booking["id"], viewer)
+
+    def _existing(self, connection, key, fingerprint, viewer):
+        existing = self.bookings.by_key(connection, key)
+        if existing:
+            require_owner(existing, viewer)
+            if existing["request_hash"] != fingerprint:
+                raise HTTPException(409, "Idempotency-Key đã được dùng cho một yêu cầu khác")
+            booking = self.bookings.detail(connection, existing["id"], viewer)
+            if not booking:
+                raise HTTPException(404, "Không tìm thấy đơn")
+            return booking
+        return None
+
+
+class CheckoutService:
+    """Quotes and finalizes held bookings before opening payment sessions."""
+
+    def __init__(
+        self,
+        db: Database,
+        bookings: BookingRepository,
+        catalog: CatalogClient,
+        payment: PaymentClient,
+        accounts: AccountRepository,
+        pricing: CheckoutPricing,
+    ):
+        self.db = db
+        self.bookings = bookings
+        self.catalog = catalog
+        self.payment = payment
+        self.accounts = accounts
+        self.pricing = pricing
+
+    def quote(self, booking_id: UUID, options: BookingOptions, viewer: BookingViewer):
+        return self.options(booking_id, options, viewer, commit=False)
+
+    def prepare(self, booking_id: UUID, options: BookingOptions, viewer: BookingViewer):
+        booking = self.options(booking_id, options, viewer, commit=True)
+        payment = self.payment.create(booking["id"], booking["amount"])
+        return {"booking": booking, "payment": payment}
 
     def _normalize(self, request, viewer):
         promo_code = (request.promo_code or "").strip().upper() or None
@@ -332,29 +368,15 @@ class HoldSeatsUseCase:
         return concession_items, concessions_amount, promo, promo_code
 
     def _price(self, connection, seat_amount, items, request, viewer):
-        concession_items, concessions_amount, promo, promo_code = items
-        subtotal = seat_amount + concessions_amount
         available_points = 0
         if viewer.account_id and request.redeem_points > 0:
             account = self.accounts.lock_account(connection, viewer.account_id)
             available_points = account["points"] if account else 0
 
         try:
-            discount_amount, points_used = calculate_discount(
-                subtotal, promo, request.redeem_points, available_points
-            )
+            return self.pricing.total(seat_amount, items, request.redeem_points, available_points)
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
-
-        final_amount = subtotal - discount_amount
-        return {
-            "concessions": concession_items,
-            "concessions_amount": concessions_amount,
-            "discount_amount": discount_amount,
-            "promo_code": promo_code,
-            "points_redeemed": points_used,
-            "amount": final_amount,
-        }
 
     def _redeem(self, connection, viewer, booking_id, points_used, title):
         if viewer.account_id and points_used > 0:
@@ -397,33 +419,8 @@ class HoldSeatsUseCase:
             if not commit:
                 return quote
             self._redeem(connection, viewer, booking_id, quote["points_redeemed"], row["movie_title"])
-            connection.execute(
-                """
-                UPDATE cinema_booking.bookings SET checkout_phase = 'READY', options_hash = %(signature)s,
-                    amount = %(amount)s, concessions = %(concessions)s, concessions_amount = %(concessions_amount)s,
-                    discount_amount = %(discount_amount)s, promo_code = %(promo_code)s,
-                    points_redeemed = %(points_redeemed)s WHERE id = %(id)s
-            """,
-                {
-                    **quote,
-                    "id": booking_id,
-                    "signature": signature,
-                    "concessions": Jsonb(quote["concessions"]),
-                },
-            )
+            self.bookings.finalize_options(connection, booking_id, signature, quote)
             return self.bookings.detail(connection, booking_id, viewer)
-
-    def _existing(self, connection, key, fingerprint, viewer):
-        existing = self.bookings.by_key(connection, key)
-        if existing:
-            require_owner(existing, viewer)
-            if existing["request_hash"] != fingerprint:
-                raise HTTPException(409, "Idempotency-Key đã được dùng cho một yêu cầu khác")
-            booking = self.bookings.detail(connection, existing["id"], viewer)
-            if not booking:
-                raise HTTPException(404, "Không tìm thấy đơn")
-            return booking
-        return None
 
 
 class BookingService:
@@ -567,13 +564,10 @@ class BookingService:
             is_staff = viewer.role in {"STAFF", "ADMIN"}
             owner_account = ticket.get("account_id")
             hold_owner = ticket.get("hold_owner")
-            is_owner = (
-                (owner_account is not None and owner_account == viewer.account_id)
-                or (
-                    owner_account is None
-                    and (viewer.history_key is not None or viewer.browser_key is not None)
-                    and viewer.owns_hold(hold_owner)
-                )
+            is_owner = (owner_account is not None and owner_account == viewer.account_id) or (
+                owner_account is None
+                and (viewer.history_key is not None or viewer.browser_key is not None)
+                and viewer.owns_hold(hold_owner)
             )
             if not is_staff and not is_owner:
                 raise HTTPException(404, "Không tìm thấy vé")

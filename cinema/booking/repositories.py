@@ -78,6 +78,22 @@ class ScreeningSeatRepository:
 
 
 class BookingRepository:
+    def finalize_options(self, connection, booking_id, signature, quote):
+        connection.execute(
+            """
+            UPDATE cinema_booking.bookings SET checkout_phase = 'READY', options_hash = %(signature)s,
+                amount = %(amount)s, concessions = %(concessions)s, concessions_amount = %(concessions_amount)s,
+                discount_amount = %(discount_amount)s, promo_code = %(promo_code)s,
+                points_redeemed = %(points_redeemed)s WHERE id = %(id)s
+        """,
+            {
+                **quote,
+                "id": booking_id,
+                "signature": signature,
+                "concessions": Jsonb(quote["concessions"]),
+            },
+        )
+
     def by_key(self, connection, key):
         return connection.execute(
             """

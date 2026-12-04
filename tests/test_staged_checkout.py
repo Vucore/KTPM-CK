@@ -40,3 +40,33 @@ def test_hold_quote_payment_and_late_confirmation(system):  # noqa: F811
     # The browser can be closed and the delivery delayed beyond the customer's original deadline.
     confirmed = wait_for(lambda: web.get(path).json(), lambda row: row["status"] == "CONFIRMED")
     assert len(confirmed["tickets"]) == 1
+
+
+def test_prepare_resumes_after_payment_outage_without_double_redeem(system):  # noqa: F811
+    web = system.web
+    credentials = {"username": "retry-" + uuid4().hex[:12], "password": "Long password for checkout retry"}
+    account = web.post("/api/auth/register", json=credentials).json()["account"]
+    with psycopg.connect(system.dsn) as connection:
+        connection.execute("UPDATE cinema_booking.accounts SET points = 100 WHERE id = %s", (account["id"],))
+    hold = web.post(
+        "/api/holds",
+        json={"screening_id": system.screening, "seats": ["A2"]},
+        headers={"Idempotency-Key": str(uuid4())},
+    ).json()
+    path = f"/api/bookings/{hold['id']}"
+    options = {"redeem_points": 5}
+    quote = web.post(path + "/quote", json=options).json()
+    assert web.get(path).json()["checkout_phase"] == "DRAFT"
+    assert web.get("/api/account/profile").json()["points"] == 100
+    system.network.payment_online = False
+    assert web.post(path + "/prepare", json=options).status_code == 503
+    assert web.get(path).json()["checkout_phase"] == "READY"
+    assert web.get("/api/account/profile").json()["points"] == 95
+    system.network.payment_online = True
+    ready = web.post(path + "/prepare", json=options)
+    assert ready.status_code == 200
+    assert ready.json()["booking"]["amount"] == quote["amount"]
+    retry = web.post(path + "/prepare", json=options)
+    assert retry.json()["payment"]["id"] == ready.json()["payment"]["id"]
+    assert web.get("/api/account/profile").json()["points"] == 95
+    assert web.post(path + "/prepare", json={"redeem_points": 6}).status_code == 409
